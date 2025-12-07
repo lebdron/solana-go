@@ -66,6 +66,8 @@ type params struct {
 type Options struct {
 	HttpHeader       http.Header
 	HandshakeTimeout time.Duration
+	ReadInterceptor  ReadMessageInterceptor
+	WriteInterceptor WriteMessageInterceptor
 }
 
 var DefaultHandshakeTimeout = 45 * time.Second

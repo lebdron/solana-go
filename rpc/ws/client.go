@@ -32,6 +32,10 @@ import (
 	"go.uber.org/zap"
 )
 
+type ReadMessageInterceptor func(conn *websocket.Conn) (messageType int, p []byte, err error)
+
+type WriteMessageInterceptor func(conn *websocket.Conn, messageType int, data []byte) error
+
 type result interface{}
 
 type Client struct {
@@ -43,6 +47,9 @@ type Client struct {
 	subscriptionByRequestID map[uint64]*Subscription
 	subscriptionByWSSubID   map[uint64]*Subscription
 	reconnectOnErr          bool
+
+	readInterceptor  ReadMessageInterceptor
+	writeInterceptor WriteMessageInterceptor
 }
 
 const (
@@ -89,6 +96,21 @@ func ConnectWithOptions(ctx context.Context, rpcEndpoint string, opt *Options) (
 		return nil, fmt.Errorf("new ws client: dial: %w", err)
 	}
 
+	if opt != nil && opt.ReadInterceptor != nil {
+		c.readInterceptor = opt.ReadInterceptor
+	} else {
+		c.readInterceptor = func(conn *websocket.Conn) (int, []byte, error) {
+			return conn.ReadMessage()
+		}
+	}
+	if opt != nil && opt.WriteInterceptor != nil {
+		c.writeInterceptor = opt.WriteInterceptor
+	} else {
+		c.writeInterceptor = func(conn *websocket.Conn, messageType int, data []byte) error {
+			return conn.WriteMessage(messageType, data)
+		}
+	}
+
 	c.connCtx, c.connCtxCancel = context.WithCancel(context.Background())
 	go func() {
 		c.conn.SetReadDeadline(time.Now().Add(pongWait))
@@ -112,7 +134,7 @@ func (c *Client) sendPing() {
 	defer c.lock.Unlock()
 
 	c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-	if err := c.conn.WriteMessage(websocket.PingMessage, []byte{}); err != nil {
+	if err := c.writeInterceptor(c.conn, websocket.PingMessage, []byte{}); err != nil {
 		return
 	}
 }
@@ -130,7 +152,7 @@ func (c *Client) receiveMessages() {
 		case <-c.connCtx.Done():
 			return
 		default:
-			_, message, err := c.conn.ReadMessage()
+			_, message, err := c.readInterceptor(c.conn)
 			if err != nil {
 				c.closeAllSubscription(err)
 				return
@@ -285,7 +307,7 @@ func (c *Client) unsubscribe(subID uint64, method string) error {
 	}
 
 	c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-	err = c.conn.WriteMessage(websocket.TextMessage, data)
+	err = c.writeInterceptor(c.conn, websocket.TextMessage, data)
 	if err != nil {
 		return fmt.Errorf("unable to send unsubscription message for subID %d and method %s", subID, method)
 	}
@@ -322,7 +344,7 @@ func (c *Client) subscribe(
 
 	zlog.Debug("writing data to conn", zap.String("data", string(data)))
 	c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-	err = c.conn.WriteMessage(websocket.TextMessage, data)
+	err = c.writeInterceptor(c.conn, websocket.TextMessage, data)
 	if err != nil {
 		return nil, fmt.Errorf("unable to write request: %w", err)
 	}
